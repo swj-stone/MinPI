@@ -1,38 +1,137 @@
-"""Prepare the ten CSV snapshots used by the benchmark protocol."""
+"""Prepare MinPI datasets locally from the official sources listed by --list."""
 
 from __future__ import annotations
 
+import argparse
 from hashlib import file_digest
+from http.client import IncompleteRead
 from importlib.resources import files
-from io import BytesIO
 from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
-from urllib.request import urlopen
-from zipfile import ZipFile
+from time import sleep
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+from zipfile import BadZipFile, ZipFile, is_zipfile
 
 import numpy as np
 import pandas as pd
-from sklearn.datasets import fetch_openml
 import yaml
 
-from experiment.benchmarks.protocol import RAW_SIX, STATSMODELS_FOUR
+from experiment.benchmarks.protocol import (
+    ALL_TASKS,
+    RAW_SIX,
+    SKLEARN_FOUR,
+    STATSMODELS_FOUR,
+    load_unified_task,
+)
 from experiment.paths import ROOT
 
+UCI_IDS = {"abalone": 1, "isolet": 54, "spambase": 94, "gisette": 170, "madelon": 171}
+UCI = "https://archive.ics.uci.edu"
+FRAUD_PAGE = "https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud"
+FRAUD_DOWNLOAD = "https://www.kaggle.com/api/v1/datasets/download/mlg-ulb/creditcardfraud"
 
-def _gisette_frame() -> pd.DataFrame:
+
+def source_page(name: str) -> str:
+    if name in UCI_IDS:
+        return f"{UCI}/dataset/{UCI_IDS[name]}/{name}"
+    if name == "credit_card_fraud":
+        return FRAUD_PAGE
+    if name in SKLEARN_FOUR:
+        return f"https://scikit-learn.org/stable/modules/generated/sklearn.datasets.load_{name}.html"
+    if name in STATSMODELS_FOUR:
+        return f"https://www.statsmodels.org/stable/datasets/generated/{name}.html"
+    raise ValueError(f"Unknown dataset: {name}")
+
+
+def _download(url: str, dest: Path) -> None:
+    """Stream a public file without credentials or automatic acceptance of terms."""
+    for attempt in range(3):
+        try:
+            request = Request(url, headers={"User-Agent": "MinPI dataset downloader/1.0"})
+            with urlopen(request, timeout=240) as response, dest.open("wb") as output:
+                if not response.geturl().startswith("https://"):
+                    raise ValueError("Expected a secure dataset URL")
+                if response.headers.get_content_type() == "text/html":
+                    raise BadZipFile("The provider returned an access page")
+                length = int(response.headers.get("Content-Length", 0))
+                mib = 1024 * 1024
+                total = f" of {length / mib:.1f} MiB" if length else ""
+                next_update = 10 * mib
+                while chunk := response.read(mib):
+                    output.write(chunk)
+                    if output.tell() >= next_update:
+                        print(f"  Received {output.tell() // mib} MiB{total}", flush=True)
+                        next_update += 10 * mib
+                if length and output.tell() < length:
+                    raise IncompleteRead(b"", length - output.tell())
+            if dest.suffix == ".zip" and not is_zipfile(dest):
+                raise BadZipFile("The provider did not return a ZIP archive")
+            return
+        except HTTPError as exc:
+            if exc.code not in (408, 500, 502, 503, 504) or attempt == 2:
+                raise
+        except (URLError, TimeoutError, IncompleteRead, ConnectionError):
+            if attempt == 2:
+                raise
+        print(f"  Transfer interrupted. Retrying ({attempt + 2}/3).", flush=True)
+        sleep(2**attempt)
+
+
+def _raw_frame(name: str, root: Path, work: Path) -> pd.DataFrame:
+    """Use a local provider file or download it directly to scratch space."""
+    if name == "credit_card_fraud":
+        url, filename = FRAUD_DOWNLOAD, "creditcardfraud.zip"
+    elif name == "isolet":
+        url, filename = f"{UCI}/static/public/{UCI_IDS[name]}/data.csv", "isolet.csv"
+    else:
+        filename = f"{name}.zip"
+        url = f"{UCI}/static/public/{UCI_IDS[name]}/{filename}"
+
+    local = root / "data" / "downloads" / filename
+    source = local if local.is_file() else work / f"source-{filename}"
+    try:
+        if source != local:
+            print(f"  Downloading from {source_page(name)}", flush=True)
+            _download(url, source)
+        if name == "isolet":
+            df = pd.read_csv(source)
+            df.columns = [f"f{i}" for i in range(1, 618)] + ["letter"]
+            # The benchmark uses lexicographic class order (1, 10, 11, ...).
+            labels = sorted(range(1, 27), key=str)
+            df["letter"] = df["letter"].map({value: i for i, value in enumerate(labels)})
+            return df
+        with ZipFile(source) as archive:
+            return _convert(name, archive)
+    except (HTTPError, URLError, IncompleteRead, TimeoutError, ConnectionError, BadZipFile, KeyError) as exc:
+        raise RuntimeError(
+            f"Could not read the official {name} download ({exc}). "
+            f"Review the provider's access terms at {source_page(name)}. "
+            f"If permitted, place the original file at {local} and rerun."
+        ) from exc
+    finally:
+        if source != local:
+            source.unlink(missing_ok=True)
+
+
+def _challenge_data(archive: ZipFile, name: str, dtype: type) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Use the two labelled splits in the UCI feature selection challenge archives."""
+    prefix = f"{name.upper()}/{name}"
+
+    def read(member: str) -> np.ndarray:
+        with archive.open(member) as stream:
+            return np.loadtxt(stream, dtype=dtype)
+
+    train = read(f"{prefix}_train.data")
+    valid = read(f"{prefix}_valid.data")
+    labels = np.concatenate([read(f"{prefix}_train.labels"), read(f"{name}_valid.labels")])
+    return train, valid, labels
+
+
+def _gisette_frame(archive: ZipFile) -> pd.DataFrame:
     """Recreate the registered scaled, shuffled rows from UCI's two labelled splits."""
-    url = "https://archive.ics.uci.edu/static/public/170/gisette.zip"
-    with urlopen(url, timeout=120) as response, ZipFile(BytesIO(response.read())) as archive:
-        def read(member: str) -> np.ndarray:
-            with archive.open(member) as stream:
-                return np.loadtxt(stream, dtype=np.int16)
-
-        train = read("GISETTE/gisette_train.data")
-        valid = read("GISETTE/gisette_valid.data")
-        labels = np.concatenate(
-            [read("GISETTE/gisette_train.labels"), read("gisette_valid.labels")]
-        )
+    train, valid, labels = _challenge_data(archive, "gisette", np.int16)
 
     # Scale by the training maxima. Columns absent in training stay zero there
     # and use their own validation maximum if they appear in that split.
@@ -54,13 +153,27 @@ def _gisette_frame() -> pd.DataFrame:
     return df
 
 
-def _raw_frame(name: str) -> pd.DataFrame:
-    """Recreate the registered column order, target encoding and numeric types."""
+def _convert(name: str, archive: ZipFile) -> pd.DataFrame:
+    """Read only named files, preserving the column and class order used by MinPI."""
     if name == "abalone":
-        return pd.read_csv(
-            "https://raw.githubusercontent.com/Vector-s-Lab/LinearRegression/main/"
-            "data/abalone_processing.csv"
-        )
+        columns = [
+            "Sex", "Length", "Diameter", "Height", "Whole weight",
+            "Shucked weight", "Viscera weight", "Shell weight", "Rings",
+        ]
+        with archive.open("abalone.data") as stream:
+            df = pd.read_csv(stream, names=columns)
+        df["Sex"] = df["Sex"].map({"F": 0, "I": 1, "M": 2}).astype(int)
+        return df
+    if name == "gisette":
+        return _gisette_frame(archive)
+    if name == "madelon":
+        train, valid, labels = _challenge_data(archive, "madelon", float)
+        df = pd.DataFrame(np.vstack([train, valid]), columns=[f"f{i}" for i in range(1, 501)])
+        df["label"] = (labels == -1).astype(int)
+        return df
+    if name == "credit_card_fraud":
+        with archive.open("creditcard.csv") as stream:
+            return pd.read_csv(stream).drop(columns=["Time"])
     if name == "spambase":
         words = (
             "make address all 3d our over remove internet order mail receive will "
@@ -68,10 +181,8 @@ def _raw_frame(name: str) -> pd.DataFrame:
             "money hp hpl george 650 lab labs telnet 857 data 415 85 technology "
             "1999 parts pm direct cs meeting original project re edu table conference"
         )
-        df = pd.read_csv(
-            "https://archive.ics.uci.edu/ml/machine-learning-databases/spambase/spambase.data",
-            header=None,
-        )
+        with archive.open("spambase.data") as stream:
+            df = pd.read_csv(stream, header=None)
         df.columns = (
             [f"word_freq_{word}" for word in words.split()]
             + [f"char_freq_{char}" for char in ";([!$#"]
@@ -80,26 +191,7 @@ def _raw_frame(name: str) -> pd.DataFrame:
         )
         return df
 
-    if name == "credit_card_fraud":
-        data = fetch_openml(data_id=1597, as_frame=True, parser="auto", cache=False)
-        df = data.frame.drop(columns="Class")
-        df.columns = [f"V{i}" for i in range(1, 29)] + ["Amount"]
-        df["Class"] = data.frame["Class"].astype(int)
-        return df
-    if name == "gisette":
-        return _gisette_frame()
-    if name == "madelon":
-        data = fetch_openml(data_id=1485, as_frame=True, parser="auto", cache=False)
-    elif name == "isolet":
-        data = fetch_openml(name=name, version=1, as_frame=True, parser="auto", cache=False)
-    else:
-        raise ValueError(f"Unknown raw dataset: {name}")
-    df = data.data.astype(float)
-    df.columns = [f"f{i}" for i in range(1, df.shape[1] + 1)]
-    labels = sorted(data.target.unique())
-    target = data.target.map({label: i for i, label in enumerate(labels)})
-    target.name = "letter" if name == "isolet" else "label"
-    return pd.concat([df, target], axis=1)
+    raise ValueError(f"Unknown raw dataset: {name}")
 
 
 def _verify(path: Path, expected: str) -> None:
@@ -124,10 +216,12 @@ def _publish(source: Path, destination: Path) -> None:
             raise
 
 
-def prepare_data(root: Path = ROOT) -> None:
+def prepare_data(root: Path = ROOT, *, only: set[str] | None = None) -> None:
     """Check all existing files, then publish each new CSV once its digest matches."""
     snapshots = {}
     for name in RAW_SIX:
+        if only is not None and name not in only:
+            continue
         config = root / "configs" / f"{name}.yaml"
         spec = yaml.safe_load(config.read_text(encoding="utf-8"))["dataset"]
         path = Path(spec["raw_path"])
@@ -135,6 +229,8 @@ def prepare_data(root: Path = ROOT) -> None:
             raise ValueError(f"Unexpected CSV path in {config}: {path}")
         snapshots[name] = (root / path, spec["raw_sha256"])
     for name, (_, digest) in STATSMODELS_FOUR.items():
+        if only is not None and name not in only:
+            continue
         path = root / "data/statsmodels/datasets" / name / f"{name}.csv"
         snapshots[name] = (path, digest)
 
@@ -152,15 +248,37 @@ def prepare_data(root: Path = ROOT) -> None:
                 print(f"Preparing {name}", flush=True)
                 staged = Path(work) / path.name
                 if name in RAW_SIX:
-                    _raw_frame(name).to_csv(staged, index=False, lineterminator="\r\n")
+                    _raw_frame(name, root, Path(work)).to_csv(staged, index=False, lineterminator="\r\n")
                 else:
                     raw = files("statsmodels").joinpath("datasets", name, path.name).read_bytes()
                     staged.write_bytes(raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
                 _verify(staged, digest)
                 _publish(staged, path)
                 staged.unlink()
-    print(f"Verified {len(snapshots)} CSVs ({len(missing)} created).")
+    if snapshots:
+        print(f"Verified {len(snapshots)} CSVs ({len(missing)} created).")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list", action="store_true", help="Show source and access pages without downloading")
+    mode.add_argument("--only", nargs="+", choices=ALL_TASKS, metavar="NAME", help="Prepare selected datasets")
+    args = parser.parse_args()
+    if args.list:
+        for name in ALL_TASKS:
+            print(f"{name:18} {source_page(name)}")
+        return
+    selected = set(args.only or ALL_TASKS)
+    try:
+        prepare_data(only=selected)
+        for name in SKLEARN_FOUR:
+            if name in selected:
+                load_unified_task(name)
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise SystemExit(str(exc)) from exc
+    print(f"Datasets ready: {len(selected)}. Data stays on this machine.")
 
 
 if __name__ == "__main__":
-    prepare_data()
+    main()

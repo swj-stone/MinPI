@@ -77,7 +77,8 @@ flowchart LR
 | :--- | :--- |
 | [`experiment/run.py`](experiment/run.py) · [`paths.py`](experiment/paths.py) | Command dispatch, worker settings, input paths and result packaging |
 | [`experiment/algorithms/`](experiment/algorithms/) | [Segment solver](experiment/algorithms/segment_regret.py), [conditional indices](experiment/algorithms/conditional_indices.py), [nomination rules and menus](experiment/algorithms/decision_rules.py), [endpoint bounds](experiment/algorithms/endpoint_bounds.py) and [Box](experiment/algorithms/box_regret.py) |
-| [`configs/`](configs/) · [`experiment/benchmarks/`](experiment/benchmarks/) | [Data acquisition](experiment/benchmarks/prepare_data.py), CSV paths and hashes, [cohort construction and model fitting](experiment/benchmarks/protocol.py), feature grouping and scoring |
+| [`download_data.py`](download_data.py) · [`configs/`](configs/) | Official dataset downloads, local paths and checksums |
+| [`experiment/benchmarks/`](experiment/benchmarks/) | [Data preparation](experiment/benchmarks/prepare_data.py), [cohort construction and model fitting](experiment/benchmarks/protocol.py), feature grouping and scoring |
 | [`fit_subsets.py`](experiment/fit_subsets.py) · [`evaluate_rules.py`](experiment/evaluate_rules.py) | Build score tables, lock decisions on validation data and evaluate on held-out data |
 | [`experiment/baselines/`](experiment/baselines/) · [`simulations.py`](experiment/simulations.py) | External comparisons and paired signal–proxy experiments |
 | [`experiment/reports/`](experiment/reports/) · [`experiment/tests/`](experiment/tests/) | Diagnostics, [summary tables and figures](experiment/reports/summary.py), solver and workflow tests |
@@ -110,19 +111,31 @@ python -m pip install -r requirements.txt numpy==2.4.6 scipy==1.18.0 pandas==3.0
 
 ### 2. Prepare and verify the 14 candidate datasets
 
+MinPI does not redistribute datasets. Check each provider's license and access terms before downloading. Run `python download_data.py --list` to see the official sources without downloading anything.
+
 ```bash
-python -m experiment prepare-data
+python download_data.py
 python -m experiment check
 python -m pytest -q
 ```
 
-The [data preparation command](experiment/benchmarks/prepare_data.py) retrieves missing snapshots and checks the SHA-256 digests of all ten local CSVs. Matching files are reused. For [Gisette](https://archive.ics.uci.edu/dataset/170/gisette), it reconstructs the [registered snapshot](configs/gisette.yaml) from the UCI training and validation files, including the original scaling and row order. If a checksum fails, inspect the file named in the error before replacing it. Confirm that `check` prints `Verified 14 datasets.` and resolve any external-baseline warning before starting the study.
-
-| Source | Datasets | Location |
+| Official source | Datasets | How they are loaded |
 | :--- | :--- | :--- |
-| scikit-learn | Breast Cancer, Diabetes, Digits, Wine | Loaded by the benchmark code |
-| OpenML, UCI and the Abalone mirror | Abalone, Spambase, Madelon, Gisette, ISOLET, Credit Card Fraud | `data/raw/` |
-| statsmodels | `anes96`, `fair`, `randhie`, `star98` | `data/statsmodels/datasets/<name>/<name>.csv` |
+| UCI Machine Learning Repository | [Abalone](https://archive.ics.uci.edu/dataset/1/abalone), [Spambase](https://archive.ics.uci.edu/dataset/94/spambase), [Madelon](https://archive.ics.uci.edu/dataset/171/madelon), [Gisette](https://archive.ics.uci.edu/dataset/170/gisette), [ISOLET](https://archive.ics.uci.edu/dataset/54/isolet) | Downloaded and converted locally |
+| Machine Learning Group, ULB | [Credit Card Fraud Detection on Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) | Downloaded from the publisher's Kaggle account |
+| [scikit-learn](https://scikit-learn.org/stable/datasets/toy_dataset.html) | Breast Cancer, Diabetes, Digits, Wine | Read from the installed package |
+| [statsmodels](https://www.statsmodels.org/stable/datasets/index.html) | ANES96, Fair, RAND HIE, STAR98 | Read from the installed package |
+
+The [downloader](download_data.py) checks the SHA-256 digests of the ten local CSVs and reuses verified files. It leaves existing files untouched if a checksum fails. The `data/` directory stays out of Git and the results archive. Confirm that `check` prints `Verified 14 datasets.` before running the full study.
+
+<details>
+<summary>Download selected datasets or handle restricted access</summary>
+
+Use `python download_data.py --only abalone spambase` to prepare a subset. The full benchmark needs all 14 datasets.
+
+If Kaggle requests sign-in or acceptance of terms, follow the instructions on [ULB's dataset page](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud). If you have access, save the original ZIP as `data/downloads/creditcardfraud.zip` and rerun the script. The script never accepts terms on your behalf. See the [input guide](experiment/README.md#inputs) for other local files.
+
+</details>
 
 The main benchmark includes 11 tasks. Each has at least 350 observations and at least one model family that improves utility over the intercept by 0.02 or more. Wine and STAR98 fall below the size cutoff, and RAND HIE falls below the gain cutoff.
 
@@ -135,7 +148,7 @@ python -m experiment all --workers 8
 The [workflow](experiment/README.md) fits all subsets, freezes the validation decisions, evaluates held-out losses, runs both 500-seed simulations and the external baselines, then generates the tables, figures and results archive. [Threshold sensitivity](experiment/reports/quota.py) and the [alternative withdrawal reference](experiment/reports/cross_reference.py) are computed from the same scores and simulation draws.
 
 > [!TIP]
-> If a download is interrupted, repeat `prepare-data` to reuse verified files. Rerunning `all` reuses validated subset scores. Add `--overwrite` to refit them. On Windows, if joblib reports a temporary-path encoding error, run `python -m experiment all --workers 1`. Keep the default fraud sampling ratio of four negatives per positive and the default inclusion cutoffs to reproduce the results above.
+> If a download is interrupted, rerun `python download_data.py` to reuse verified files. Rerunning `all` reuses validated subset scores. Add `--overwrite` to refit them. On Windows, if joblib reports a temporary-path encoding error, run `python -m experiment all --workers 1`. Keep the default fraud sampling ratio of four negatives per positive and the default inclusion cutoffs to reproduce the results above.
 
 ### 4. Read and verify the outputs
 

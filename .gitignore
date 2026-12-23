@@ -1,5 +1,10 @@
 # Raw datasets, intermediate tables, experiment results and logs stay local.
 data/
+*.csv
+*.arff
+*.data
+*.data.Z
+*.labels
 result/
 results/
 output/

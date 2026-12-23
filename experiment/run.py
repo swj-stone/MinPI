@@ -30,7 +30,7 @@ from experiment.paths import (
 )
 
 COMMANDS = {
-    "prepare-data": "Acquire the ten local CSVs and verify their checksums",
+    "prepare-data": "Prepare all 14 datasets from official sources and check local inputs",
     "check": "Verify Python dependencies and the 14 datasets",
     "smoke": "Run three small tasks and six seeds in result/smoke",
     "audit": "Fit just the empty and full models to check task suitability",

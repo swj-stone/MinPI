@@ -17,12 +17,12 @@ def test_output_directories_are_isolated():
     assert paths.SUPPLEMENTARY_DIR in run.RESULT_FOLDERS
 
 
-def test_package_excludes_smoke_tests_and_previous_archive(tmp_path, monkeypatch):
+def test_package_excludes_datasets_smoke_tests_and_previous_archive(tmp_path, monkeypatch):
     root = tmp_path / "result"
     folders = tuple(root / folder.name for folder in run.RESULT_FOLDERS)
     monkeypatch.setattr(run, "RESULT_DIR", root)
     monkeypatch.setattr(run, "RESULT_FOLDERS", folders)
-    for folder in (*folders, root / "smoke"):
+    for folder in (*folders, root / "smoke", tmp_path / "data/raw", tmp_path / "data/downloads"):
         folder.mkdir(parents=True)
         (folder / "example.csv").write_bytes(b"test")
     (folders[0] / "unfinished.tmp").write_bytes(b"partial")

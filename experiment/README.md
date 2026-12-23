@@ -20,7 +20,17 @@ Run commands from the repository root with Python 3.11 or later. Follow the [rep
 
 ## Inputs
 
-Run `python -m experiment prepare-data` to populate the following paths. Initial acquisition requires access to UCI, OpenML and the Abalone CSV mirror. The command reuses matching files and refuses to overwrite a mismatched snapshot. For offline use, copy the ten verified CSVs to the same paths. The remaining four datasets come from scikit-learn.
+Run [`python download_data.py`](../download_data.py) or `python -m experiment prepare-data` from the repository root. Use `python download_data.py --list` to review the providers and their terms before downloading. The script fetches five datasets from UCI and one from ULB on Kaggle. Four come from statsmodels and four from scikit-learn. All data stays local.
+
+If you already have authorized copies, place the original provider files in `data/downloads/` under the names below. The script uses these files before contacting a provider, preserves your originals and checks the processed CSVs before saving them.
+
+| Source | Original files in `data/downloads/` |
+| --- | --- |
+| [UCI](https://archive.ics.uci.edu/) | `abalone.zip`, `spambase.zip`, `madelon.zip`, `gisette.zip` |
+| [UCI ISOLET CSV](https://archive.ics.uci.edu/static/public/54/data.csv) | `isolet.csv` (rename the official `data.csv`) |
+| [ULB on Kaggle](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud) | `creditcardfraud.zip` |
+
+The following processed files can be reused offline. Keep them out of commits and shared archives.
 
 | Location | Files |
 | --- | --- |

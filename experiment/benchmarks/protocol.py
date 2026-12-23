@@ -1,7 +1,7 @@
 """Unified dataset pool, paired cohort splits, feature grouping, and three predictor families.
 
 Implements Section 1 & Section 2 of the refactored two-stage empirical protocol:
-  1. 14 unified candidate real tasks loaded from local verified mirrors in `data/`,
+  1. 14 benchmark tasks loaded from verified local CSVs and scikit-learn,
      with fixed 1:4 stratified undersampling on `credit_card_fraud` prior to 5-fold splitting.
   2. Strict cross-model paired locks per (task, fold): identical 2-fit / 2-val / 1-test row splits,
      fit-only standardization, fit-only response variance, fit-only PC1 median cohort cut (+ matched
@@ -236,7 +236,7 @@ def load_unified_task(
         csv_path = ROOT / "data" / "statsmodels" / "datasets" / name / f"{name}.csv"
         raw_bytes = csv_path.read_bytes()
         if _sha256_bytes(raw_bytes) != expected_sha:
-            raise ValueError(f"SHA-256 mismatch for statsmodels mirror: {csv_path}")
+            raise ValueError(f"SHA-256 mismatch for statsmodels CSV: {csv_path}")
         if name == "anes96":
             df = pd.read_csv(csv_path, sep="\t", quotechar="'")
             y = df.pop("vote").to_numpy()
