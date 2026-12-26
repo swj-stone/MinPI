@@ -323,7 +323,7 @@ def fit_and_score_panel(
 
         mode_tag = "audit" if audit_only else "done"
         deltas = " ".join(
-            f"{f}:Δu={fam_summary[f]['delta_u_tst']:+.4f}" for f in FAMILIES
+            f"{f}:validation Δu={fam_summary[f]['delta_u_val']:+.4f}" for f in FAMILIES
         )
         print(
             f"[{mode_tag}] {task_id}-{fold_id} ({elapsed:.2f}s, λ_N={lambda_full:g}) | {deltas}",
@@ -373,7 +373,12 @@ def write_health_summary(records: list[dict[str, Any]], out_csv: Path) -> None:
             fam_stats[f"u_full_{f}"] = round(u_full, 6)
             fam_stats[f"delta_u_{f}"] = round(du, 6)
         max_du = max(fam_stats[f"delta_u_{f}"] for f in FAMILIES)
-        admitted = int(m0["n_total"] >= 350 and max_du >= 0.02)
+        # Match the evaluation screen before rounding any diagnostic columns.
+        max_val_gain = max(
+            float(np.mean([r["summary"][f]["delta_u_val"] for r in items]))
+            for f in FAMILIES
+        )
+        admitted = int(m0["n_total"] >= 350 and max_val_gain >= 0.02)
         reason = (
             "main"
             if admitted
@@ -396,6 +401,7 @@ def write_health_summary(records: list[dict[str, Any]], out_csv: Path) -> None:
                 "u_empty_tst": round(u_empty, 6),
                 **fam_stats,
                 "max_delta_u": round(max_du, 6),
+                "max_delta_u_val": max_val_gain,
                 "admitted_main": admitted,
                 "pool_assignment": reason,
                 "folds_completed": len(items),
@@ -411,7 +417,7 @@ def write_health_summary(records: list[dict[str, Any]], out_csv: Path) -> None:
     print("\n=== Benchmark Signal & Sample-Size Audit Summary ===", flush=True)
     header = (
         f"{'Task':<18} {'Type':<10} {'N':>6} {'TstMin':>6} {'u_empty':>8} "
-        f"{'Δu(Lin)':>8} {'Δu(CART)':>9} {'Δu(LGBM)':>9} {'Pool':<18}"
+        f"{'Test:Lin':>8} {'Test:CART':>9} {'Test:LGBM':>9} {'Max val Δu':>10} {'Pool':<18}"
     )
     print(header, flush=True)
     print("-" * len(header), flush=True)
@@ -420,7 +426,7 @@ def write_health_summary(records: list[dict[str, Any]], out_csv: Path) -> None:
             f"{r['task_id']:<18} {r['task_type']:<10} {r['n_total']:>6} "
             f"{r['tst_cohort_min']:>6} {r['u_empty_tst']:>8.4f} "
             f"{r['delta_u_linear']:>+8.4f} {r['delta_u_cart']:>+9.4f} "
-            f"{r['delta_u_lgbm']:>+9.4f} {r['pool_assignment']:<18}",
+            f"{r['delta_u_lgbm']:>+9.4f} {r['max_delta_u_val']:>+10.4f} {r['pool_assignment']:<18}",
             flush=True,
         )
 

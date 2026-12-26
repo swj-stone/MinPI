@@ -195,6 +195,8 @@ def render_tables(stage2_dir: Path, stage3_dir: Path, out_dir: Path) -> None:
     simB_path = stage3_dir / "simB_summary.csv"
     if simB_path.exists():
         simB = pd.read_csv(simB_path)
+        # This diagnostic compares families at the original reference correlation.
+        simB = simB[np.isclose(simB["rho"], 0.90)]
         for fam in FAMILIES:
             subB = simB[simB["family"] == fam]
             if subB.empty:
@@ -488,6 +490,7 @@ def render_figure3(stage3_dir: Path, out_dir: Path) -> None:
 
     df_a = pd.read_csv(simA_c)
     df_b = pd.read_csv(simB_s)
+    df_b = df_b[np.isclose(df_b["rho"], 0.90)]
 
     fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.5, 2.42))
     fig.subplots_adjust(wspace=0.26)

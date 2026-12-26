@@ -2,7 +2,7 @@
 
 Reads ONLY the cached (256,) score vectors from Stage 1 (`result/subset_scores/`):
   1. Prints & saves the 14-task Benchmark Health-Check Table (`health_check_tasks.csv`),
-     partitioning tasks into Main Pool (N >= 350 and max_family delta_u >= 0.02) vs. Appendix Pool.
+     partitioning tasks into Main Pool (N >= 350 and max_family mean validation gain >= 0.02) vs. Appendix Pool.
   2. Strictly locks all validation decisions & rational menus (`lock.json` + `lock.sha256`)
      BEFORE reading any external test score files.
   3. Evaluates Experiment 1 (Upstream r=2 across Linear, CART, LightGBM under Rv, Fixed, and
@@ -171,7 +171,7 @@ def build_health_check(
     min_n: int,
     min_delta_u: float,
 ) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
-    """Build the 14-task Benchmark Health-Check Table and assign pools (`main`, `small_sample`, `all`)."""
+    """Screen on unrounded validation gains. Keep test utilities for reporting only."""
     rows = []
     pools: dict[str, list[str]] = {"main": [], "small_sample": [], "low_signal": [], "all": []}
 
@@ -205,8 +205,13 @@ def build_health_check(
                 np.mean([s[fam]["delta_u_tst"] for s in ext_summaries])
             )
         max_du = max(f_cols[f"delta_u_{fam}"] for fam in FAMILIES)
+        # Each cache summary stores validation and test gains separately.
+        max_val_gain = max(
+            float(np.mean([s[fam]["delta_u_val"] for s in ext_summaries]))
+            for fam in FAMILIES
+        )
         n_ok = m0["n_total"] >= min_n
-        sig_ok = max_du >= min_delta_u
+        sig_ok = max_val_gain >= min_delta_u
 
         pools["all"].append(task_id)
         if n_ok and sig_ok:
@@ -237,6 +242,7 @@ def build_health_check(
                 "u_empty_tst": round(u_empty, 6),
                 **{k: round(v, 6) for k, v in f_cols.items()},
                 "max_delta_u": round(max_du, 6),
+                "max_delta_u_val": max_val_gain,
                 "admitted_main": int(pool_tag == "main"),
                 "pool": pool_tag,
                 "n_folds": len(folds),
@@ -251,8 +257,8 @@ def build_health_check(
         print(
             f"  {r['display_name']:<16} N={r['n_total']:>5} (tst_min={r['tst_cohort_min']:>3}) | "
             f"u_0={r['u_empty_tst']:.4f} | "
-            f"Δu: Lin={r['delta_u_linear']:+.4f}, CART={r['delta_u_cart']:+.4f}, LGBM={r['delta_u_lgbm']:+.4f} "
-            f"-> [{r['pool'].upper()}]",
+            f"Test Δu: Lin={r['delta_u_linear']:+.4f}, CART={r['delta_u_cart']:+.4f}, LGBM={r['delta_u_lgbm']:+.4f} "
+            f"| max validation Δu={r['max_delta_u_val']:+.4f} -> [{r['pool'].upper()}]",
             flush=True,
         )
     print(
@@ -903,7 +909,7 @@ def main() -> None:
         "--min-delta-u",
         type=float,
         default=0.02,
-        help="Minimum full-model signal gain max_family(u_N - u_empty) for Main Pool (default: 0.02).",
+        help="Minimum mean equal-share validation gain max_family(u_N - u_empty) for Main Pool (default: 0.02).",
     )
     args = ap.parse_args()
 

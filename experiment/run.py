@@ -42,7 +42,7 @@ COMMANDS = {
     "external": "Compare SBE, PFI and ShapG with the proposed rules",
     "report": "Generate summary tables and figures in result/summary",
     "package": "Bundle the available results, excluding smoke tests",
-    "verify": "Verify the eleven summary tables in the results archive",
+    "verify": "Verify the 14 summary tables in the results archive",
     "all": "Run the full pipeline including external baselines and reports",
 }
 STAGE_ALIASES = {
@@ -71,11 +71,14 @@ RESULT_FOLDERS = (
     BASELINES_DIR,
     DIAGNOSTICS_DIR,
     SUMMARY_DIR,
+    RESULT_DIR / "ablation",
+    RESULT_DIR / "bounds",
 )
 # Reference checksums for the 11-task run with matching folds for all baselines.
 # Hash UTF-8 table tokens with one space between them to ignore layout differences.
 TABLE_SHA256 = {
-    "compare-ref.tex": "03f95b73b35368fbb9a680d0ec4b0da6d99d45ab0711062e7e1ae91e2bafdf4f",
+    "ablation.tex": "854d813d206819fa902a037181c9b463c70ac5a2be52310a40f0bfe985d45f73",
+    "compare-ref.tex": "8eb60c7caacbbece6d045722c5aee9555029ac105e3d587c23e4dd6cc8cb08b5",
     "detail-joint.tex": "964b1d289011aff96f0893200fc03836c60edc01250d431aa06083ac7afaec72",
     "detail-nomination.tex": "bb21714bb01261e1fcf389e1c7edbd4132ed226cfd07efc60dbe0d425ee19da0",
     "external-baselines.tex": "ac6708489b985616c5f9dda4f028fae9a9cf6d76ee84c0595a7f0eadb68df2c2",
@@ -84,7 +87,9 @@ TABLE_SHA256 = {
     "rows-joint.tex": "8f618d6f58ab9728a7f26adb22ae5d094bd516d9f5738b09630cf2d79df468af",
     "rows-nomination.tex": "7be9c06c3ba0846c3780444f5f0000efb70addcde358ab2af4d195a9c2c657ef",
     "simulation.tex": "447e86dc9986bc9b7285a98911df98682eaa4fc7b433530f6eb9e9c06039bf0a",
+    "strength.tex": "085d6863fba4fd0a6c8f17cb1a3418afdb14862be1cc99c6ae155e587e1bab99",
     "tasks.tex": "9d446049768f3aec3c3ce2cb84d8c249e3b3be0bfe08562ff1a35594490f61f4",
+    "transfer.tex": "830c74419fe9b35ed33e5c8196080832f53d1ed2dc20a61c60be4e7fa8ff4086",
     "triple.tex": "e1524e72214dbbff78a921825e76408c1d132fc2ec56d36224b429feec27ee27"
 }
 
@@ -213,7 +218,7 @@ def main() -> None:
         "--min-n", type=int, default=350, help="Minimum size for the main task pool"
     )
     parser.add_argument(
-        "--min-delta-u", type=float, default=0.02, help="Minimum full-model signal gain"
+        "--min-delta-u", type=float, default=0.02, help="Minimum mean validation gain over the intercept in at least one family"
     )
     parser.add_argument(
         "--overwrite", action="store_true", help="Recompute cached subset scores"
@@ -278,6 +283,9 @@ def main() -> None:
     if command in {"external", "all"}:
         run_module("baselines.compare_methods", *workers, *fraud)
     if command in {"report", "all"}:
+        run_module("reports.ablation")
+        run_module("reports.transfer_bounds")
+        run_module("reports.proxy_strength")
         run_module("reports.summary")
     if command in {"package", "all"}:
         package_results()

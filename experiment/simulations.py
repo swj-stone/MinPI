@@ -11,9 +11,9 @@ with common sample sizes (n_fit = 256 [128 cohort A + 128 cohort D], n_val_A = n
      - Tracks tie-breaking (`Restricted - Initial`) vs. outside-initial-set (`All - Restricted`)
        contributions across Rv, Fixed Menu, and Locked Menu (L).
 
-  2. Simulation B (Nonlinear reference-range threshold + interaction substitutes, fixed rho = 0.90):
+  2. Simulation B (Nonlinear reference-range threshold + interaction substitutes, six proxy correlations):
      - Clinical reference-interval abnormality DGP with two-sided thresholds |X_{2m-1}| > tau_0
-       and sign interactions across cohorts A and D, where X_{2m} is a rho = 0.90 proxy for X_{2m-1}.
+       and sign interactions across cohorts A and D, where X_{2m} is a correlated proxy for X_{2m-1}.
      - Runs Linear, CART, and LightGBM side-by-side on the exact same 500 datasets and evaluates
        test utility on a shared 10,000-row population sample (5,000 cohort A + 5,000 cohort D)
        per seed across Rv, Fixed Menu, and Locked Menu (L).
@@ -23,21 +23,20 @@ from __future__ import annotations
 
 import os
 
-for _env_key in (
-    "OMP_NUM_THREADS",
-    "MKL_NUM_THREADS",
-    "OPENBLAS_NUM_THREADS",
-    "BLIS_NUM_THREADS",
-    "NUMEXPR_NUM_THREADS",
-):
-    os.environ[_env_key] = "1"
+# Set the per-worker thread limit before importing any numerical package.
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["BLIS_NUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 import argparse
 import csv
 from collections import defaultdict
 from collections.abc import Iterable
+from concurrent.futures import ProcessPoolExecutor
 from hashlib import sha256
-from itertools import combinations
+from itertools import combinations, repeat
 import json
 import math
 from pathlib import Path
@@ -79,6 +78,7 @@ N_POP_PER_COHORT = 5_000  # 10,000 total population evaluation rows for Simulati
 
 RHO_GRID = (0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99)
 SIM_B_RHO = 0.90
+SIM_B_GRID = (0.0, 0.5, 0.8, SIM_B_RHO, 0.95, 0.99)
 TAU_75 = 0.6744897501960817  # Phi^{-1}(0.75) so P(|Z| > TAU_75) = 0.5 for Z ~ N(0, 1)
 
 SUBSETS_BY_SIZE = [
@@ -346,7 +346,7 @@ def _nonlinear_response(
 
 
 def run_sim_b_seed(seed: int, rho: float = SIM_B_RHO) -> list[dict[str, Any]]:
-    """Run Linear, CART, and LightGBM on one shared nonlinear substitute panel (rho = 0.90)."""
+    """Run Linear, CART, and LightGBM on one shared nonlinear substitute panel at the given rho."""
     with threadpool_limits(limits=1):
         _, pairs, streams = _spawn_layout(seed)
         s_fitA, s_fitD, s_valA, s_valD, s_popA, s_popD = streams
@@ -526,7 +526,7 @@ def run_sim_b_seed(seed: int, rho: float = SIM_B_RHO) -> list[dict[str, Any]]:
             for metric_key, m_vals in scored.items():
                 out_rows.append(
                     {
-                        "sim": "B_nonlinear_rho090",
+                        "sim": f"B_nonlinear_rho{round(100 * rho):03d}",
                         "family": family,
                         "rho": rho,
                         "seed": seed,
@@ -618,6 +618,58 @@ def summarize_simulation(
     _write_csv(out_dir / f"{prefix}_contrasts.csv", contrast_rows)
 
 
+def _load_b_rows(path: Path, seeds: list[int]) -> list[dict[str, Any]]:
+    """Read a completed part of the paired sweep, validating its design."""
+    rows = []
+    seen = set()
+    wanted = set(seeds)
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            for field in ("seed", "certified_g_ge_cI", "picked_outside_I"):
+                row[field] = int(row[field])
+            if row["seed"] not in wanted:
+                continue
+            for field in ("rho", "lambda_N", "u_empty_pop", "u_full_pop", "delta_u_pop",
+                          *CORE_NOMINATION_METHODS):
+                row[field] = float(row[field])
+            key = (row["rho"], row["seed"], row["family"], row["metric"])
+            if (row["rho"] not in SIM_B_GRID or key in seen or
+                    row["sim"] != f"B_nonlinear_rho{round(100 * row['rho']):03d}"):
+                raise ValueError(f"Invalid or duplicate simulation row {key} in {path}")
+            seen.add(key)
+            rows.append(row)
+    expected = {(rho, s, fam, metric) for rho in {r["rho"] for r in rows}
+                for s in seeds for fam in FAMILIES for metric in ("Rv", "Fixed", "L")}
+    if not rows or expected != seen:
+        raise ValueError(f"Incomplete simulation block in {path}")
+    return rows
+
+
+def run_sim_b(seeds: list[int], workers: int, out: Path, reuse: Path | None) -> None:
+    """Pair the same seed across correlations, saving completed blocks separately."""
+    rows = _load_b_rows(reuse, seeds) if reuse else []
+    completed = {r["rho"] for r in rows}
+    # Avoid joblib memmap paths in non-ASCII working directories on Windows.
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        for rho in SIM_B_GRID:
+            if rho in completed:
+                print(f"Reusing {len(seeds)} seeds at rho={rho} from {reuse}", flush=True)
+                continue
+            start = perf_counter()
+            print(f"Starting rho={rho}, {len(seeds)} seeds", flush=True)
+            result = pool.map(run_sim_b_seed, seeds, repeat(rho))
+            block = []
+            for i, sample in enumerate(result, 1):
+                block.extend(sample)
+                if i % 50 == 0 or i == len(seeds):
+                    print(f"rho={rho}: {i}/{len(seeds)} in {perf_counter()-start:.1f}s", flush=True)
+            _write_csv(out / "blocks" / f"rho{round(100*rho):03d}.csv", block)
+            rows.extend(block)
+            _write_csv(out / "simB_seeds.csv", rows)
+    rows.sort(key=lambda r: (r["rho"], r["seed"]))
+    summarize_simulation(rows, out, "simB")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -639,8 +691,11 @@ def main() -> None:
         help="Run both simulations or only Simulation A / Simulation B.",
     )
     ap.add_argument("--out", type=Path, default=SIMULATIONS_DIR)
+    ap.add_argument("--reuse-b", type=Path, help="Reuse complete blocks from a matching simB_seeds.csv.")
     args = ap.parse_args()
 
+    if args.workers < 1 or args.n_seeds < 1:
+        ap.error("--workers and --n-seeds must be positive")
     seeds = list(range(SEED_START, SEED_START + args.n_seeds))
     args.out.mkdir(parents=True, exist_ok=True)
 
@@ -662,25 +717,25 @@ def main() -> None:
     if args.which in ("all", "simB"):
         t0 = perf_counter()
         print(
-            f"Running Simulation B (Nonlinear substitutes rho={SIM_B_RHO}, 3 families x {len(seeds)} seeds)...",
+            f"Running Simulation B (Nonlinear substitutes rho={SIM_B_GRID}, 3 families x {len(seeds)} seeds)...",
             flush=True,
         )
-        nested_b = Parallel(n_jobs=args.workers, prefer="processes")(
-            delayed(run_sim_b_seed)(s, SIM_B_RHO) for s in seeds
-        )
-        rows_b = [r for sub in nested_b for r in sub]
-        summarize_simulation(rows_b, args.out, "simB")
+        run_sim_b(seeds, args.workers, args.out, args.reuse_b)
         print(f"Simulation B finished in {perf_counter() - t0:.2f}s.", flush=True)
 
-    # Write manifest hash of all Stage 3 outputs
+    write_manifest(args.out)
+    print(f"Stage 3 complete. Outputs in {args.out}", flush=True)
+
+
+def write_manifest(out: Path) -> None:
+    """Record the current simulation CSVs, including derived contrasts when present."""
     manifest = {
         p.name: sha256(p.read_bytes()).hexdigest()
-        for p in sorted(args.out.glob("*.csv"))
+        for p in sorted(out.glob("*.csv"))
     }
-    (args.out / "manifest.json").write_text(
+    (out / "manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    print(f"Stage 3 complete. Outputs in {args.out}", flush=True)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,20 @@ def test_output_directories_are_isolated():
     assert paths.SMOKE_DIR not in run.RESULT_FOLDERS
     assert paths.SUMMARY_DIR in run.RESULT_FOLDERS
     assert paths.SUPPLEMENTARY_DIR in run.RESULT_FOLDERS
+    assert paths.RESULT_DIR / "ablation" in run.RESULT_FOLDERS
+    assert paths.RESULT_DIR / "bounds" in run.RESULT_FOLDERS
+
+
+def test_report_runs_analyses_before_building_tables(monkeypatch):
+    calls = []
+    monkeypatch.setattr(run, "run_module", calls.append)
+    monkeypatch.setattr(run.sys, "argv", ["experiment", "report"])
+    run.main()
+    assert calls == [
+        "reports.ablation", "reports.transfer_bounds", "reports.proxy_strength", "reports.summary"
+    ]
+    assert {"ablation.tex", "transfer.tex", "strength.tex"} <= run.TABLE_SHA256.keys()
+    assert len(run.TABLE_SHA256) == 14
 
 
 def test_package_excludes_datasets_smoke_tests_and_previous_archive(tmp_path, monkeypatch):

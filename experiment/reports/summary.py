@@ -10,7 +10,12 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 
-from experiment.paths import EVALUATION_DIR, SUMMARY_DIR, SIMULATIONS_DIR, SUPPLEMENTARY_DIR
+from experiment.paths import (
+    EVALUATION_DIR, SUMMARY_DIR, SIMULATIONS_DIR, SUPPLEMENTARY_DIR, RESULT_DIR,
+)
+from experiment.benchmarks.protocol import FAMILIES
+from experiment.simulations import SIM_B_GRID
+from experiment.reports.ablation import CONTRASTS
 
 
 BOOTSTRAP_SEED = 819228
@@ -42,7 +47,7 @@ def fmt_ci(lo: float, hi: float) -> str:
 
 
 def simulation_table(linear: pd.DataFrame, nonlinear: pd.DataFrame) -> str:
-    """Render Table A8, determining minima before rounding the displayed values."""
+    """Render Table A8, determining minima before rounding to paper units."""
     methods = ["initial", "restricted", "all", "mean", "center"]
     rows = []
     for title, frame, family, rho in (
@@ -343,8 +348,8 @@ def main() -> None:
                 lo, hi = np.quantile(boot, [0.025, 0.975])
                 w = int(np.sum(diff_vec < -EPS))
                 t = int(np.sum(np.abs(diff_vec) <= EPS))
-                l = int(np.sum(diff_vec > EPS))
-                wtl_s = f"{w}/{t}/{l}"
+                losses = int(np.sum(diff_vec > EPS))
+                wtl_s = f"{w}/{t}/{losses}"
                 ci_s = fmt_ci(lo * 1000, hi * 1000)
                 if mk in ("initial", "restricted", "mean", "center"):
                     fig1b_data[fam][mk] = (
@@ -411,10 +416,10 @@ def main() -> None:
                 if idx_t == 0:
                     chg = int(gt["changed"].sum())
                     cref_lines.append(
-                        f"{fam_titles[fam]} & ${tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & {chg} \\\\"
+                        f"{fam_titles[fam]} & $\\mathbf {tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & {chg} \\\\"
                     )
                 else:
-                    cref_lines.append(f" & ${tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & \\\\")
+                    cref_lines.append(f" & $\\mathbf {tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & \\\\")
 
         sim_ref = pd.read_csv(sim_reference)
         sr95 = sim_ref[(np.isclose(sim_ref["rho"], 0.95)) & (sim_ref["metric"] == "L")]
@@ -426,10 +431,10 @@ def main() -> None:
             if idx_t == 0:
                 chg = int(rt["changed"])
                 cref_lines.append(
-                    f"A, $\\rho=0.95$ & ${tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & {chg} \\\\"
+                    f"A, $\\rho=0.95$ & $\\mathbf {tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & {chg} \\\\"
                 )
             else:
-                cref_lines.append(f" & ${tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & \\\\")
+                cref_lines.append(f" & $\\mathbf {tgt}$ & {sg:.2f} & {sh:.2f} & {fmt_num(hm_g)} & \\\\")
         (SUMMARY_DIR / "compare-ref.tex").write_text("\n".join(cref_lines) + "\n", encoding="utf-8")
 
     # =========================================================================
@@ -612,14 +617,89 @@ def main() -> None:
     fig.savefig(SUMMARY_DIR / "withdrawals.pdf", metadata={"CreationDate": None, "ModDate": None})
     plt.close(fig)
 
-    # -------------------------------------------------------------------------
-    # FIGURE 3: substitution.pdf (Sim A linear rho sweep & Sim B nonlinear)
-    # -------------------------------------------------------------------------
+    # Tables 3, 4, A9 and Figure 3
+    revision_assets()
+
+    print(f"Updated 11-task LaTeX tables and Gnuplot-styled Figures 1-3 in {SUMMARY_DIR}")
+
+
+def _interval(estimate: float, low: float, high: float) -> str:
+    """Render in paper units, retaining the sign of bounds very close to zero."""
+    def number(raw: float) -> str:
+        x = raw * 1000
+        if 1e-9 < abs(x) < 0.005:
+            return f"{x:.3f}"
+        return f"{x:.2f}" if abs(x) >= 0.005 else "0.00"
+
+    return rf"${number(estimate)}\;[{number(low)},{number(high)}]$"
+
+
+def _rows(path, rows, breaks):
+    lines = []
+    for index, cells in enumerate(rows):
+        if index in breaks:
+            lines.append(r"\addlinespace[3pt]")
+        lines.append(" & ".join(cells) + r" \\")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def revision_assets() -> None:
+    """Build just the new tables and the correlation figure from completed reports."""
+    SUMMARY_DIR.mkdir(parents=True, exist_ok=True)
+    data = pd.read_csv(RESULT_DIR / "ablation/ablation_summary.csv")
+    paired = data.set_index(["left", "right", "family"], verify_integrity=True)
+    rows = []
+    for _, left, right in CONTRASTS:
+        label = left.capitalize() + r" $-$ " + right.capitalize()
+        values = [paired.loc[left, right, family] for family in FAMILIES]
+        rows.append([label, *[_interval(v["diff"], v.lo95, v.hi95) for v in values]])
+    _rows(SUMMARY_DIR / "ablation.tex", rows, breaks=(2,))
+
+    transfer = pd.read_csv(RESULT_DIR / "bounds/transfer_summary.csv")
+    audit = transfer[transfer.family == "pooled"].set_index(["quantity", "bound"])
+    rows = []
+    for item, limit, title, rhs in (
+        ("max_abs_error", "point_bound", r"$\max_B|e_B|$", r"$2W\delta$"),
+        ("max_cost_error", "omega", r"$\max_i|C_i(L)-C_i(R_u)|$", r"$\omega$"),
+        ("deletion_excess", "omega", "Deletion excess", r"$\omega$"),
+        ("deletion_excess", "deletion_bound", "Deletion excess", r"$4W\delta$"),
+        ("nomination_excess", "twice_omega", "Nomination excess", r"$2\omega$"),
+        ("nomination_excess", "nomination_bound", "Nomination excess", r"$8W\delta$"),
+    ):
+        v = audit.loc[item, limit]
+        if v.violations or v.zero_bound or v.panels != 165:
+            raise ValueError("Review failed or undefined transfer ratios")
+        rows.append([title, rhs, f"{v.median_actual * 1000:.2f}", f"{v.median_bound * 1000:.2f}",
+                     f"{100*v.median_ratio:.2f}", f"{100*v.p90_ratio:.2f}", f"{100*v.max_ratio:.2f}"])
+    _rows(SUMMARY_DIR / "transfer.tex", rows, breaks=(2, 4))
+
+    changes = pd.read_csv(SIMULATIONS_DIR / "simB_strength.csv").set_index(["family", "rho"])
+    summary = pd.read_csv(SIMULATIONS_DIR / "simB_summary.csv")
+    locked = summary[summary.metric == "L"].pivot(index=["family", "rho"], columns="method", values="mean")
+    rows = []
+    for family, label in (("linear", "Linear"), ("cart", "CART"), ("lgbm", "LightGBM")):
+        for rho in SIM_B_GRID:
+            cost = locked.loc[family, rho]
+            cells = [label if rho == 0 else "", f"{rho:.2f}"]
+            for method in ("initial", "restricted", "all", "mean", "center"):
+                cells.append(f"{cost[method]*1000:.2f}")
+            if rho == 0:
+                cells.append("---")
+            else:
+                v = changes.loc[family, rho]
+                cells.append(_interval(v.delta, v.simultaneous_low, v.simultaneous_high))
+            rows.append(cells)
+    _rows(SUMMARY_DIR / "strength.tex", rows, breaks=(6, 12))
+    apply_gnuplot_rc()
     simA_c = pd.read_csv(SIMULATIONS_DIR / "simA_contrasts.csv")
     simB_c = pd.read_csv(SIMULATIONS_DIR / "simB_contrasts.csv")
+    plot_substitution(simA_c, simB_c)
 
-    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(5.5, 2.38))
-    fig.subplots_adjust(left=0.105, right=0.985, bottom=0.19, top=0.88, wspace=0.35)
+
+def plot_substitution(simA_c, simB_c):
+    """Preserve the linear contrasts and show All minus Mean at all six B settings."""
+    fig, (ax_a, ax_b) = plt.subplots(1, 2, figsize=(6.0, 2.50))
+    fig.subplots_adjust(left=0.105, right=0.985, bottom=0.25, top=0.89, wspace=0.30)
 
     contrast_specs = [
         ("all", "initial", r"All $-$ Initial", GP_LT1, "-", "o"),
@@ -667,49 +747,37 @@ def main() -> None:
     ]
     add_gnuplot_key(ax_a, fig3_handles, loc="lower left", fontsize=7.6)
 
-    # Panel (b): Nonlinear response at rho = 0.90 (metric == "L")
-    style_gnuplot_ax(ax_b, "both")
-    ax_b.axvline(0.0, color=GP_BLACK, linestyle=(0, (2.2, 2.0)), lw=0.7, zorder=1)
-    sub_b = simB_c[simB_c["metric"] == "L"]
-    y_fams = np.arange(len(fams))[::-1]
-    c_offsets = [0.22, 0.0, -0.22]
-    for f_idx, fam in enumerate(fams):
-        y0 = y_fams[f_idx]
-        sf = sub_b[sub_b["family"] == fam]
-        for c_idx, (left, right, _, col, _, mk) in enumerate(contrast_specs):
-            rr = sf[(sf["left"] == left) & (sf["right"] == right)].iloc[0]
-            m_val = float(rr["delta"]) * 1000.0
-            lo_val = float(rr["low"]) * 1000.0
-            hi_val = float(rr["high"]) * 1000.0
-            yy = y0 + c_offsets[c_idx]
-            ax_b.errorbar(
-                m_val,
-                yy,
-                xerr=[[max(0.0, m_val - lo_val)], [max(0.0, hi_val - m_val)]],
-                fmt=mk,
-                color=col,
-                mfc="white",
-                mec=col,
-                mew=0.95,
-                ms=3.8,
-                lw=1.05,
-                capsize=2.1,
-                capthick=0.85,
-                zorder=3,
-            )
-    ax_b.set_yticks(y_fams)
-    ax_b.set_yticklabels([fam_titles[f] for f in fams])
-    ax_b.set_ylim(-0.58, len(fams) - 0.42)
-    ax_b.set_xlim(-18.2, 1.5)
-    ax_b.set_xticks([-16, -12, -8, -4, 0])
-    ax_b.set_xticklabels([r"$-16$", r"$-12$", r"$-8$", r"$-4$", "0"])
-    ax_b.set_xlabel("Paired cost difference")
+    # Panel (b): discrete correlation settings and one paired contrast per family.
+    style_gnuplot_ax(ax_b, "y")
+    ax_b.axhline(0, color=GP_BLACK, linestyle=(0, (2.2, 2.0)), lw=0.7)
+    block = simB_c[(simB_c["metric"] == "L") & (simB_c["left"] == "all") &
+                   (simB_c["right"] == "mean")]
+    x = np.arange(len(SIM_B_GRID))
+    for family, label, offset, color, marker in (
+        ("linear", "Linear", -0.23, GP_LT1, "o"),
+        ("cart", "CART", 0.0, GP_LT2, "s"),
+        ("lgbm", "LightGBM", 0.23, GP_LT6, "^"),
+    ):
+        values = block[block.family == family].sort_values("rho")
+        if tuple(values.rho) != SIM_B_GRID:
+            raise ValueError("Missing or duplicate nonlinear correlations")
+        y = values.delta.to_numpy() * 1000
+        low = values.low.to_numpy() * 1000
+        high = values.high.to_numpy() * 1000
+        ax_b.errorbar(x + offset, y, yerr=[y-low, high-y], fmt=marker, label=label,
+                      color=color, markersize=3.6, mfc="white", mew=0.95, capsize=1.65,
+                      elinewidth=0.93, zorder=3)
+    ax_b.set_xticks(x, ["0", ".50", ".80", ".90", ".95", ".99"])
+    ax_b.set_xlim(-0.54, len(x)-0.46)
+    ax_b.margins(y=0.12)
+    ax_b.set_xlabel(r"Proxy correlation $\rho$")
+    ax_b.set_ylabel(r"All $-$ Mean")
     ax_b.set_title("(b) Nonlinear response", loc="left", pad=5)
-
+    ax_b.legend(ncol=3, frameon=False, fontsize=7.7, loc="upper center",
+                bbox_to_anchor=(0.50, -0.26), handlelength=0.9, columnspacing=0.85,
+                handletextpad=0.3, borderaxespad=0.0)
     fig.savefig(SUMMARY_DIR / "substitution.pdf", metadata={"CreationDate": None, "ModDate": None})
     plt.close(fig)
-
-    print(f"Updated 11-task LaTeX tables and Gnuplot-styled Figures 1-3 in {SUMMARY_DIR}")
 
 
 if __name__ == "__main__":

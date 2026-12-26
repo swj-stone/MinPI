@@ -15,7 +15,7 @@ Run commands from the repository root with Python 3.11 or later. Follow the [rep
 | [evaluate_rules.py](evaluate_rules.py) | Freeze validation decisions and evaluate joint deletion and advance nomination |
 | [simulations.py](simulations.py) | Run paired linear and nonlinear substitution experiments |
 | [baselines/](baselines/) | Implement and compare SBE, grouped permutation importance and ShapG |
-| [reports/](reports/) | Generate diagnostics, [summary tables and figures](reports/summary.py) from cached results |
+| [reports/](reports/) | Compute [paired ablations](reports/ablation.py), check [transfer bounds](reports/transfer_bounds.py), compare [proxy correlations](reports/proxy_strength.py) and generate [tables and figures](reports/summary.py) |
 | [tests/](tests/) | Check the solvers, benchmark protocol, cache and packaging |
 
 ## Inputs
@@ -50,12 +50,12 @@ Each command below takes the form `python -m experiment COMMAND`. Paths in the l
 | `fit --workers 8` | Fit the benchmark subsets | `subset_scores/validation/`, `subset_scores/external/` |
 | `evaluate` | Lock validation choices, then score held-out panels | `rule_evaluation/` |
 | `supplementary` | Recompute all six quotas and both withdrawal references from the validation lock and held-out tables | `supplementary/` |
-| `simulate --workers 8` | Run the paired 500-seed simulations | `simulations/` |
+| `simulate --workers 8` | Run 500 paired seeds at 12 linear and six nonlinear correlations | `simulations/` |
 | `diagnostics` | Render diagnostic tables and figures | `diagnostics/` |
 | `external --workers 8` | Check fold assignments, feature groups and cohort cutoffs against the locked scores, then evaluate external baselines | `baselines/`, `summary/` |
-| `report` | Rebuild summary tables and figures | `summary/` |
+| `report` | Recompute paired differences, bound checks and proxy contrasts, then generate tables and figures | `ablation/`, `bounds/`, `simulations/`, `summary/` |
 | `package` | Bundle available results except smoke tests | `experiment_results.zip` |
-| `verify` | Normalize whitespace and check the SHA-256 digests of all 11 archived tables against the reference run | Console status and any differing filenames |
+| `verify` | Normalize whitespace and check the SHA-256 digests of all 14 archived tables against the reference run | Console status and any differing filenames |
 
 Run `python -m experiment all --workers 8` to execute the pipeline from fitting through packaging. Fitting reuses validated score files. Use `--overwrite` to refit them. Keep the same fraud sampling ratio for fitting and the external comparison.
 
